@@ -3,7 +3,7 @@ name: Kompiluj APK (Kalendarz Freelancera)
 on:
   push:
     branches: [ main, master ]
-  workflow_dispatch: # Pozwala uruchomić budowanie jednym kliknięciem w zakładce Actions na GitHubie
+  workflow_dispatch:
 
 jobs:
   build:
@@ -27,8 +27,15 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Weryfikacja środowiska Flutter
-        run: flutter doctor -v
+      - name: Zabezpieczenie i wygenerowanie wrapperów Android Gradle
+        run: |
+          mkdir -p /tmp/backup
+          cp android/app/src/main/AndroidManifest.xml /tmp/backup/AndroidManifest.xml
+          cp android/app/build.gradle /tmp/backup/build.gradle
+          flutter create . --platforms=android --org com.freelancer.calendar
+          cp /tmp/backup/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
+          cp /tmp/backup/build.gradle android/app/build.gradle
+          chmod +x android/gradlew || true
 
       - name: Pobieranie paczek (pub get)
         run: flutter pub get
