@@ -261,7 +261,7 @@ class _JobFormScreenState extends State<JobFormScreen> {
             // Karta danych podstawowych zlecenia
             Card(
               elevation: 0,
-              color: Theme.of(context).colorScheme.surfaceVariant.withOpacity(0.35),
+              color: Theme.of(context).colorScheme.surfaceContainerHighest.withOpacity(0.35),
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
               child: Padding(
                 padding: const EdgeInsets.all(16.0),
@@ -321,7 +321,7 @@ class _JobFormScreenState extends State<JobFormScreen> {
             // Karta Czasu i Terminu
             Card(
               elevation: 0,
-              color: Theme.of(context).colorScheme.surfaceVariant.withOpacity(0.35),
+              color: Theme.of(context).colorScheme.surfaceContainerHighest.withOpacity(0.35),
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
               child: Padding(
                 padding: const EdgeInsets.all(16.0),
@@ -414,7 +414,7 @@ class _JobFormScreenState extends State<JobFormScreen> {
             // Karta Klienta
             Card(
               elevation: 0,
-              color: Theme.of(context).colorScheme.surfaceVariant.withOpacity(0.35),
+              color: Theme.of(context).colorScheme.surfaceContainerHighest.withOpacity(0.35),
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
               child: Padding(
                 padding: const EdgeInsets.all(16.0),
@@ -468,7 +468,7 @@ class _JobFormScreenState extends State<JobFormScreen> {
             // Karta Finansów
             Card(
               elevation: 0,
-              color: Theme.of(context).colorScheme.surfaceVariant.withOpacity(0.35),
+              color: Theme.of(context).colorScheme.surfaceContainerHighest.withOpacity(0.35),
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
               child: Padding(
                 padding: const EdgeInsets.all(16.0),
