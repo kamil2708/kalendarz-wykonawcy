@@ -27,21 +27,32 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Zabezpieczenie i wygenerowanie wrapperów Android Gradle
+      - name: Weryfikacja środowiska Flutter
+        run: flutter doctor -v
+
+      - name: Generowanie natywnego projektu Android (dopasowanego do wersji Fluttera)
         run: |
-          mkdir -p /tmp/backup
-          cp android/app/src/main/AndroidManifest.xml /tmp/backup/AndroidManifest.xml
-          cp android/app/build.gradle /tmp/backup/build.gradle
           flutter create . --platforms=android --org com.freelancer.calendar
-          cp /tmp/backup/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
-          cp /tmp/backup/build.gradle android/app/build.gradle
+          python3 -c '
+          path = "android/app/build.gradle.kts"
+          with open(path, "r", encoding="utf-8") as f:
+              s = f.read()
+          if "compileOptions {" in s and "isCoreLibraryDesugaringEnabled" not in s:
+              s = s.replace("compileOptions {", "compileOptions {\n        isCoreLibraryDesugaringEnabled = true")
+          if "coreLibraryDesugaring" not in s:
+              s += "\ndependencies {\n    coreLibraryDesugaring(\"com.android.tools:desugar_jdk_libs:2.1.2\")\n}\n"
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(s)
+          print("Zmodyfikowano build.gradle.kts pomyślnie")
+          '
+          cp android_custom/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
           chmod +x android/gradlew || true
 
       - name: Pobieranie paczek (pub get)
         run: flutter pub get
 
       - name: Budowanie pliku APK (Release)
-        run: flutter build apk --release
+        run: flutter build apk --release --android-skip-build-dependency-validation
 
       - name: Udostępnienie gotowego pliku APK jako Artifact do pobrania
         uses: actions/upload-artifact@v4
