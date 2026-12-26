@@ -39,5 +39,11 @@ migrate_working_dir/
 **/android/local.properties
 **/android/**/GeneratedPluginRegistrant.java
 
+# Secrets & signing keys (never commit!)
+client_secret_*.json
+*.jks
+*.keystore
+key.properties
+
 # Exceptions to above rules.
 !**/packages/flutter_tools/test/data/dart_dependencies_test/**/.packages

@@ -32,6 +32,7 @@ jobs:
       - name: Generowanie natywnego projektu Android (dopasowanego do wersji Fluttera)
         run: |
           flutter create . --platforms=android --org com.freelancer.calendar
+          rm -f test/widget_test.dart
           python3 scripts/patch_android_gradle.py
           cp android_custom/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
           chmod +x android/gradlew || true
@@ -61,6 +62,9 @@ jobs:
 
       - name: Analiza statyczna kodu (flutter analyze)
         run: flutter analyze --no-fatal-infos
+
+      - name: Testy jednostkowe (flutter test)
+        run: flutter test
 
       - name: Budowanie pliku APK (Release)
         env:
