@@ -1,26 +1,53 @@
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:flutter_timezone/flutter_timezone.dart';
 import 'package:timezone/data/latest_all.dart' as tz;
 import 'package:timezone/timezone.dart' as tz;
 import '../models/job_model.dart';
 
+class NotificationPermissionStatus {
+  final bool notificationsGranted;
+  final bool exactAlarmsGranted;
+
+  const NotificationPermissionStatus({
+    required this.notificationsGranted,
+    required this.exactAlarmsGranted,
+  });
+}
+
 class NotificationService {
   static final NotificationService instance = NotificationService._internal();
+  static const String _channelId = 'job_reminders_channel';
+  static const String _channelName = 'Przypomnienia o zleceniach';
+  static const String _channelDescription =
+      'Powiadomienia o nadchodzących terminach zleceń';
+
   final FlutterLocalNotificationsPlugin _notificationsPlugin =
       FlutterLocalNotificationsPlugin();
 
+  bool _initialized = false;
+  String _localTimezoneName = 'Europe/Warsaw';
+  void Function(String jobId)? _onNotificationTap;
+
   NotificationService._internal();
 
-  Future<void> initialize() async {
-    // Inicjalizacja stref czasowych
-    tz.initializeTimeZones();
+  String get localTimezoneName => _localTimezoneName;
 
-    // Domyślna konfiguracja dla Androida
+  void setOnNotificationTap(void Function(String jobId) callback) {
+    _onNotificationTap = callback;
+  }
+
+  Future<void> initialize() async {
+    if (_initialized) return;
+
+    // 1. Inicjalizacja bazy stref czasowych + ustawienie lokalnej strefy urządzenia!
+    tz.initializeTimeZones();
+    await _configureLocalTimezone();
+
     const AndroidInitializationSettings androidSettings =
         AndroidInitializationSettings('@mipmap/ic_launcher');
 
-    // Domyślna konfiguracja dla iOS
     const DarwinInitializationSettings darwinSettings =
         DarwinInitializationSettings(
       requestAlertPermission: false,
@@ -36,19 +63,58 @@ class NotificationService {
     await _notificationsPlugin.initialize(
       initSettings,
       onDidReceiveNotificationResponse: (NotificationResponse details) {
-        debugPrint('Kliknięto powiadomienie z payload: ${details.payload}');
+        final payload = details.payload;
+        if (payload != null && payload.isNotEmpty) {
+          _onNotificationTap?.call(payload);
+        }
       },
     );
 
     await _createNotificationChannel();
+    _initialized = true;
+  }
+
+  Future<void> _configureLocalTimezone() async {
+    try {
+      final TimezoneInfo tzInfo = await FlutterTimezone.getLocalTimezone();
+      _localTimezoneName = tzInfo.identifier;
+      tz.setLocalLocation(tz.getLocation(_localTimezoneName));
+    } catch (e) {
+      debugPrint(
+        'Nie udało się odczytać strefy urządzenia ($e), używam Europe/Warsaw.',
+      );
+      try {
+        _localTimezoneName = 'Europe/Warsaw';
+        tz.setLocalLocation(tz.getLocation(_localTimezoneName));
+      } catch (_) {
+        _localTimezoneName = 'UTC';
+        tz.setLocalLocation(tz.UTC);
+      }
+    }
+  }
+
+  Future<String?> getLaunchJobId() async {
+    try {
+      final details =
+          await _notificationsPlugin.getNotificationAppLaunchDetails();
+      if (details?.didNotificationLaunchApp == true) {
+        final payload = details?.notificationResponse?.payload;
+        if (payload != null && payload.isNotEmpty) {
+          return payload;
+        }
+      }
+    } catch (e) {
+      debugPrint('Błąd odczytu launch details: $e');
+    }
+    return null;
   }
 
   Future<void> _createNotificationChannel() async {
     if (Platform.isAndroid) {
       const AndroidNotificationChannel channel = AndroidNotificationChannel(
-        'job_reminders_channel',
-        'Przypomnienia o zleceniach',
-        description: 'Kanał powiadomień o nadchodzących terminach zleceń',
+        _channelId,
+        _channelName,
+        description: _channelDescription,
         importance: Importance.max,
         playSound: true,
         enableVibration: true,
@@ -62,21 +128,45 @@ class NotificationService {
     }
   }
 
+  Future<NotificationPermissionStatus> getPermissionStatus() async {
+    if (Platform.isAndroid) {
+      final androidPlugin = _notificationsPlugin
+          .resolvePlatformSpecificImplementation<
+              AndroidFlutterLocalNotificationsPlugin>();
+
+      final notificationsEnabled =
+          await androidPlugin?.areNotificationsEnabled() ?? false;
+      final exactAlarmsAllowed =
+          await androidPlugin?.canScheduleExactNotifications() ?? false;
+
+      return NotificationPermissionStatus(
+        notificationsGranted: notificationsEnabled,
+        exactAlarmsGranted: exactAlarmsAllowed,
+      );
+    }
+    return const NotificationPermissionStatus(
+      notificationsGranted: true,
+      exactAlarmsGranted: true,
+    );
+  }
+
   Future<bool> requestPermissions() async {
     if (Platform.isAndroid) {
       final androidPlugin = _notificationsPlugin
           .resolvePlatformSpecificImplementation<
               AndroidFlutterLocalNotificationsPlugin>();
 
-      // Uprawnienie POST_NOTIFICATIONS dla Android 13+
       final bool? notificationsGranted =
           await androidPlugin?.requestNotificationsPermission();
 
-      // Uprawnienie do dokładnych alarmów dla Android 12+
-      final bool? exactAlarmsGranted =
-          await androidPlugin?.requestExactAlarmsPermission();
+      bool exactAlarmsGranted =
+          await androidPlugin?.canScheduleExactNotifications() ?? true;
+      if (!exactAlarmsGranted) {
+        exactAlarmsGranted =
+            await androidPlugin?.requestExactAlarmsPermission() ?? false;
+      }
 
-      return (notificationsGranted ?? false) && (exactAlarmsGranted ?? true);
+      return (notificationsGranted ?? false) && exactAlarmsGranted;
     } else if (Platform.isIOS) {
       final iOSPlugin = _notificationsPlugin
           .resolvePlatformSpecificImplementation<
@@ -93,9 +183,8 @@ class NotificationService {
   }
 
   Future<void> scheduleJobNotification(Job job) async {
-    // Jeśli użytkownik wybrał brak powiadomienia (0 min)
-    if (job.reminderMinutesBefore <= 0) {
-      await cancelJobNotification(job.id);
+    if (job.isDeleted || job.reminderMinutesBefore <= 0) {
+      await cancelJobNotification(job.notificationId);
       return;
     }
 
@@ -103,30 +192,38 @@ class NotificationService {
       Duration(minutes: job.reminderMinutesBefore),
     );
 
-    // Nie planuj powiadomień dla terminów z przeszłości
-    if (scheduledTime.isBefore(DateTime.now())) {
-      debugPrint(
-          'Powiadomienie dla zlecenia "${job.title}" nie zostało zaplanowane - czas minął.');
+    if (!scheduledTime.isAfter(DateTime.now())) {
+      await cancelJobNotification(job.notificationId);
       return;
     }
 
-    final tz.TZDateTime tzScheduledTime =
-        tz.TZDateTime.from(scheduledTime, tz.local);
+    // Buduj TZDateTime bezpośrednio w lokalnej strefie, aby uniknąć przesunięć czasu letniego/zimowego.
+    final tz.TZDateTime tzScheduledTime = tz.TZDateTime(
+      tz.local,
+      scheduledTime.year,
+      scheduledTime.month,
+      scheduledTime.day,
+      scheduledTime.hour,
+      scheduledTime.minute,
+      scheduledTime.second,
+    );
 
     final String reminderText = _getReminderSummary(job.reminderMinutesBefore);
+    final String locationLine =
+        job.location.isNotEmpty ? job.location : 'Brak podanej lokalizacji';
 
     final AndroidNotificationDetails androidDetails =
         AndroidNotificationDetails(
-      'job_reminders_channel',
-      'Przypomnienia o zleceniach',
-      channelDescription: 'Powiadomienia o nadchodzących terminach zleceń',
+      _channelId,
+      _channelName,
+      channelDescription: _channelDescription,
       importance: Importance.max,
       priority: Priority.high,
       ticker: 'Przypomnienie o zleceniu',
       styleInformation: BigTextStyleInformation(
         'Klient: ${job.clientName.isNotEmpty ? job.clientName : "Brak danych"}\n'
-        'Lokalizacja: ${job.location.isNotEmpty ? job.location : "Brak"}\n'
-        'Start: ${_formatTime(job.startDateTime)}',
+        'Lokalizacja: $locationLine\n'
+        'Start: ${_formatDateTime(job.startDateTime)}',
         contentTitle: 'Zbliża się zlecenie: ${job.title}',
         summaryText: reminderText,
       ),
@@ -141,29 +238,91 @@ class NotificationService {
       ),
     );
 
+    AndroidScheduleMode mode = AndroidScheduleMode.exactAllowWhileIdle;
+    if (Platform.isAndroid) {
+      final androidPlugin = _notificationsPlugin
+          .resolvePlatformSpecificImplementation<
+              AndroidFlutterLocalNotificationsPlugin>();
+      final canExact =
+          await androidPlugin?.canScheduleExactNotifications() ?? false;
+      if (!canExact) {
+        mode = AndroidScheduleMode.inexactAllowWhileIdle;
+      }
+    }
+
     try {
       await _notificationsPlugin.zonedSchedule(
         job.notificationId,
         'Nadchodzące zlecenie: ${job.title}',
-        'Start o ${_formatTime(job.startDateTime)} (${job.location})',
+        'Start: ${_formatDateTime(job.startDateTime)} • $locationLine',
         tzScheduledTime,
         notificationDetails,
-        androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
-        uiLocalNotificationDateInterpretation:
-            UILocalNotificationDateInterpretation.absoluteTime,
+        androidScheduleMode: mode,
         payload: job.id,
       );
       debugPrint(
-          'Zaplanowano powiadomienie na: $tzScheduledTime dla zlecenia ID: ${job.id}');
+        'Zaplanowano powiadomienie ($mode) na $tzScheduledTime dla ID=${job.notificationId}',
+      );
     } catch (e) {
-      debugPrint('Błąd podczas planowania powiadomienia: $e');
+      // Fallback gdy system zablokował dokładne alarmy w trakcie działania
+      if (mode == AndroidScheduleMode.exactAllowWhileIdle) {
+        try {
+          await _notificationsPlugin.zonedSchedule(
+            job.notificationId,
+            'Nadchodzące zlecenie: ${job.title}',
+            'Start: ${_formatDateTime(job.startDateTime)} • $locationLine',
+            tzScheduledTime,
+            notificationDetails,
+            androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+            payload: job.id,
+          );
+          debugPrint(
+            'Fallback: zaplanowano niedokładne powiadomienie dla ID=${job.notificationId}',
+          );
+        } catch (fallbackError) {
+          debugPrint('Błąd planowania powiadomienia (fallback): $fallbackError');
+        }
+      } else {
+        debugPrint('Błąd podczas planowania powiadomienia: $e');
+      }
     }
   }
 
-  Future<void> cancelJobNotification(String jobId) async {
-    final int notificationId = jobId.hashCode.abs() % 2147483647;
+  Future<void> rescheduleAllNotifications(List<Job> jobs) async {
+    for (final job in jobs) {
+      await scheduleJobNotification(job);
+    }
+  }
+
+  Future<void> sendTestNotification() async {
+    const AndroidNotificationDetails androidDetails =
+        AndroidNotificationDetails(
+      _channelId,
+      _channelName,
+      channelDescription: _channelDescription,
+      importance: Importance.max,
+      priority: Priority.high,
+    );
+
+    const NotificationDetails details = NotificationDetails(
+      android: androidDetails,
+      iOS: DarwinNotificationDetails(
+        presentAlert: true,
+        presentBadge: true,
+        presentSound: true,
+      ),
+    );
+
+    await _notificationsPlugin.show(
+      999999,
+      'Test powiadomień — Kalendarz Wykonawcy',
+      'Powiadomienia działają poprawnie (strefa: $_localTimezoneName).',
+      details,
+    );
+  }
+
+  Future<void> cancelJobNotification(int notificationId) async {
     await _notificationsPlugin.cancel(notificationId);
-    debugPrint('Anulowano powiadomienie ID: $notificationId (Job: $jobId)');
   }
 
   String _getReminderSummary(int minutes) {
@@ -173,9 +332,11 @@ class NotificationService {
     return '${minutes ~/ 1440} dzień wcześniej';
   }
 
-  String _formatTime(DateTime dt) {
-    final hour = dt.hour.toString().padLeft(2, '0');
-    final min = dt.minute.toString().padLeft(2, '0');
-    return '$hour:$min';
+  String _formatDateTime(DateTime dt) {
+    final d = dt.day.toString().padLeft(2, '0');
+    final mo = dt.month.toString().padLeft(2, '0');
+    final h = dt.hour.toString().padLeft(2, '0');
+    final m = dt.minute.toString().padLeft(2, '0');
+    return '$d.$mo $h:$m';
   }
 }

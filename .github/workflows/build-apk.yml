@@ -7,19 +7,18 @@ on:
 
 jobs:
   build:
-    name: Budowanie pliku app-release.apk
+    name: Analiza i budowanie pliku app-release.apk
     runs-on: ubuntu-latest
 
     steps:
       - name: Pobieranie repozytorium
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Konfiguracja Java JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
-
 
       - name: Konfiguracja Flutter SDK
         uses: subosito/flutter-action@v2
@@ -33,31 +32,52 @@ jobs:
       - name: Generowanie natywnego projektu Android (dopasowanego do wersji Fluttera)
         run: |
           flutter create . --platforms=android --org com.freelancer.calendar
-          python3 -c '
-          path = "android/app/build.gradle.kts"
-          with open(path, "r", encoding="utf-8") as f:
-              s = f.read()
-          if "compileOptions {" in s and "isCoreLibraryDesugaringEnabled" not in s:
-              s = s.replace("compileOptions {", "compileOptions {\n        isCoreLibraryDesugaringEnabled = true")
-          if "coreLibraryDesugaring" not in s:
-              s += "\ndependencies {\n    coreLibraryDesugaring(\"com.android.tools:desugar_jdk_libs:2.1.2\")\n}\n"
-          with open(path, "w", encoding="utf-8") as f:
-              f.write(s)
-          print("Zmodyfikowano build.gradle.kts pomyślnie")
-          '
+          python3 scripts/patch_android_gradle.py
           cp android_custom/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
           chmod +x android/gradlew || true
+
+      - name: Konfiguracja stałego klucza podpisu (jeśli ustawiono GitHub Secrets)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/upload-keystore.jks
+            cat <<EOF > android/key.properties
+          storePassword=$KEYSTORE_PASSWORD
+          keyPassword=$KEY_PASSWORD
+          keyAlias=$KEY_ALIAS
+          storeFile=upload-keystore.jks
+          EOF
+            echo "Użyto stałego klucza release z GitHub Secrets."
+          else
+            echo "::warning::Brak sekretów ANDROID_KEYSTORE_BASE64 — APK zostanie podpisane tymczasowym kluczem debug (aktualizacja bez odinstalowania będzie wymagała stałego keystore)."
+          fi
 
       - name: Pobieranie paczek (pub get)
         run: flutter pub get
 
+      - name: Analiza statyczna kodu (flutter analyze)
+        run: flutter analyze --no-fatal-infos
+
       - name: Budowanie pliku APK (Release)
-        run: flutter build apk --release --android-skip-build-dependency-validation
+        env:
+          GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
+        run: |
+          if [ -n "$GOOGLE_WEB_CLIENT_ID" ]; then
+            echo "Wykryto GOOGLE_WEB_CLIENT_ID — wbudowuję konfigurację Google Calendar OAuth."
+            flutter build apk --release --dart-define=GOOGLE_WEB_CLIENT_ID="$GOOGLE_WEB_CLIENT_ID"
+          else
+            echo "::warning::Brak sekretu GOOGLE_WEB_CLIENT_ID — aplikacja zbuduje się z wyłączonym logowaniem Google do czasu dodania sekretu."
+            flutter build apk --release
+          fi
 
       - name: Udostępnienie gotowego pliku APK jako Artifact do pobrania
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: Kalendarz-Freelancera-APK
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
